@@ -1,13 +1,60 @@
 
 import express, { Request, Response } from 'express';
 import cors from 'cors';
+import helmet from 'helmet';
+import rateLimit from 'express-rate-limit';
 import { Pool } from 'pg';
 
 const app = express();
 const port = process.env.PORT || 5000;
 
-app.use(cors());
-app.use(express.json());
+const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:3000')
+  .split(',')
+  .map(origin => origin.trim());
+
+app.disable('x-powered-by');
+app.use(helmet());
+
+// Reject unauthorized origins with 403
+app.use((req, res, next) => {
+  const origin = req.headers.origin;
+
+  if (origin && !allowedOrigins.includes(origin)) {
+    return res.status(403).json({ error: 'Origin not allowed' });
+  }
+
+  next();
+});
+
+app.use(cors({
+  origin: (origin, callback) => {
+    if (!origin || allowedOrigins.includes(origin)) {
+      callback(null, true);
+    } else {
+      callback(null, false);
+    }
+  }
+}));
+
+app.use(express.json({ limit: '10kb' }));
+
+const apiLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  limit: 100,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many requests. Please try again later.' }
+});
+
+const actionLimiter = rateLimit({
+  windowMs: 60 * 60 * 1000,
+  limit: 5,
+  standardHeaders: 'draft-7',
+  legacyHeaders: false,
+  message: { error: 'Too many actions. Please try again later.' }
+});
+
+app.use('/api', apiLimiter);
 
 const pool = new Pool({
   connectionString: process.env.DATABASE_URL,
@@ -18,18 +65,36 @@ app.get('/health', async (_req: Request, res: Response) => {
   try {
     await pool.query('SELECT 1');
     res.json({ status: 'healthy', database: 'connected' });
-  } catch (err) {
-    res.status(500).json({ status: 'unhealthy', error: (err as Error).message });
+  } catch {
+    res.status(500).json({ status: 'unhealthy' });
   }
 });
 
 // Get properties
 app.get('/api/properties', async (req: Request, res: Response) => {
   const { minPrice, propertyType } = req.query;
+  const allowedTypes = ['single-family', 'condo', 'townhouse', 'all'];
+
+  if (
+    minPrice !== undefined &&
+    (typeof minPrice !== 'string' ||
+      !Number.isInteger(Number(minPrice)) ||
+      Number(minPrice) <= 0)
+  ) {
+    return res.status(400).json({ error: 'minPrice must be a positive integer.' });
+  }
+
+  if (
+    propertyType !== undefined &&
+    (typeof propertyType !== 'string' || !allowedTypes.includes(propertyType))
+  ) {
+    return res.status(400).json({ error: 'Invalid propertyType.' });
+  }
+
   let query = 'SELECT * FROM properties WHERE 1=1';
   const values: any[] = [];
 
-  if (minPrice) {
+  if (minPrice !== undefined) {
     values.push(Number(minPrice));
     query += ` AND price >= $${values.length}`;
   }
@@ -38,6 +103,8 @@ app.get('/api/properties', async (req: Request, res: Response) => {
     values.push(propertyType);
     query += ` AND property_type = $${values.length}`;
   }
+
+  query += ' LIMIT 50';
 
   try {
     const result = await pool.query(query, values);
@@ -61,8 +128,8 @@ app.get('/api/properties', async (req: Request, res: Response) => {
     }));
 
     res.json(properties);
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
+  } catch {
+    res.status(500).json({ error: 'Unable to retrieve properties.' });
   }
 });
 
@@ -86,13 +153,13 @@ app.get('/api/sponsors', async (_req: Request, res: Response) => {
       logoUrl: row.logo_url,
       logoAlt: row.logo_alt
     });
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
+  } catch {
+    res.status(500).json({ error: 'Unable to retrieve sponsor.' });
   }
 });
 
 // Record a sponsor click
-app.post('/api/sponsors/:id/click', async (req: Request, res: Response) => {
+app.post('/api/sponsors/:id/click', actionLimiter, async (req: Request, res: Response) => {
   try {
     const result = await pool.query(
       'INSERT INTO sponsor_clicks (sponsor_id) VALUES ($1) RETURNING id, clicked_at',
@@ -103,8 +170,8 @@ app.post('/api/sponsors/:id/click', async (req: Request, res: Response) => {
       message: 'Sponsor click recorded',
       click: result.rows[0]
     });
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
+  } catch {
+    res.status(500).json({ error: 'Unable to record sponsor click.' });
   }
 });
 
@@ -120,13 +187,13 @@ app.get('/api/sponsors/:id/clicks', async (req: Request, res: Response) => {
       sponsorId: req.params.id,
       totalClicks: Number(result.rows[0].total_clicks)
     });
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
+  } catch {
+    res.status(500).json({ error: 'Unable to retrieve click analytics.' });
   }
 });
 
 // Submit a property inquiry
-app.post('/api/inquiries', async (req: Request, res: Response) => {
+app.post('/api/inquiries', actionLimiter, async (req: Request, res: Response) => {
   const { propertyId, name, email, message } = req.body;
 
   if (
@@ -157,8 +224,8 @@ app.post('/api/inquiries', async (req: Request, res: Response) => {
       message: 'Inquiry submitted successfully.',
       inquiry: result.rows[0]
     });
-  } catch (err) {
-    res.status(500).json({ error: (err as Error).message });
+  } catch {
+    res.status(500).json({ error: 'Unable to submit inquiry.' });
   }
 });
 
