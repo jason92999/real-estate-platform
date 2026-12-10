@@ -1,9 +1,9 @@
-
 import express, { Request, Response } from 'express';
 import cors from 'cors';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import { Pool } from 'pg';
+import { syncQueue } from './ingestion/syncWorker';
 
 const app = express();
 const port = process.env.PORT || 5000;
@@ -15,7 +15,6 @@ const allowedOrigins = (process.env.FRONTEND_URL || 'http://localhost:3000')
 app.disable('x-powered-by');
 app.use(helmet());
 
-// Reject unauthorized origins with 403
 app.use((req, res, next) => {
   const origin = req.headers.origin;
 
@@ -26,15 +25,17 @@ app.use((req, res, next) => {
   next();
 });
 
-app.use(cors({
-  origin: (origin, callback) => {
-    if (!origin || allowedOrigins.includes(origin)) {
-      callback(null, true);
-    } else {
-      callback(null, false);
-    }
-  }
-}));
+app.use(
+  cors({
+    origin: (origin, callback) => {
+      if (!origin || allowedOrigins.includes(origin)) {
+        callback(null, true);
+      } else {
+        callback(null, false);
+      }
+    },
+  })
+);
 
 app.use(express.json({ limit: '10kb' }));
 
@@ -43,7 +44,7 @@ const apiLimiter = rateLimit({
   limit: 100,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: { error: 'Too many requests. Please try again later.' }
+  message: { error: 'Too many requests. Please try again later.' },
 });
 
 const actionLimiter = rateLimit({
@@ -51,7 +52,7 @@ const actionLimiter = rateLimit({
   limit: 5,
   standardHeaders: 'draft-7',
   legacyHeaders: false,
-  message: { error: 'Too many actions. Please try again later.' }
+  message: { error: 'Too many actions. Please try again later.' },
 });
 
 app.use('/api', apiLimiter);
@@ -81,7 +82,9 @@ app.get('/api/properties', async (req: Request, res: Response) => {
       !Number.isInteger(Number(minPrice)) ||
       Number(minPrice) <= 0)
   ) {
-    return res.status(400).json({ error: 'minPrice must be a positive integer.' });
+    return res.status(400).json({
+      error: 'minPrice must be a positive integer.',
+    });
   }
 
   if (
@@ -123,8 +126,8 @@ app.get('/api/properties', async (req: Request, res: Response) => {
         street: row.street,
         city: row.city,
         state: row.state,
-        zipCode: row.zip_code
-      }
+        zipCode: row.zip_code,
+      },
     }));
 
     res.json(properties);
@@ -151,7 +154,7 @@ app.get('/api/sponsors', async (_req: Request, res: Response) => {
       ctaText: row.cta_text,
       targetUrl: row.target_url,
       logoUrl: row.logo_url,
-      logoAlt: row.logo_alt
+      logoAlt: row.logo_alt,
     });
   } catch {
     res.status(500).json({ error: 'Unable to retrieve sponsor.' });
@@ -159,21 +162,25 @@ app.get('/api/sponsors', async (_req: Request, res: Response) => {
 });
 
 // Record a sponsor click
-app.post('/api/sponsors/:id/click', actionLimiter, async (req: Request, res: Response) => {
-  try {
-    const result = await pool.query(
-      'INSERT INTO sponsor_clicks (sponsor_id) VALUES ($1) RETURNING id, clicked_at',
-      [req.params.id]
-    );
+app.post(
+  '/api/sponsors/:id/click',
+  actionLimiter,
+  async (req: Request, res: Response) => {
+    try {
+      const result = await pool.query(
+        'INSERT INTO sponsor_clicks (sponsor_id) VALUES ($1) RETURNING id, clicked_at',
+        [req.params.id]
+      );
 
-    res.status(201).json({
-      message: 'Sponsor click recorded',
-      click: result.rows[0]
-    });
-  } catch {
-    res.status(500).json({ error: 'Unable to record sponsor click.' });
+      res.status(201).json({
+        message: 'Sponsor click recorded',
+        click: result.rows[0],
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to record sponsor click.' });
+    }
   }
-});
+);
 
 // Get sponsor click analytics
 app.get('/api/sponsors/:id/clicks', async (req: Request, res: Response) => {
@@ -185,7 +192,7 @@ app.get('/api/sponsors/:id/clicks', async (req: Request, res: Response) => {
 
     res.json({
       sponsorId: req.params.id,
-      totalClicks: Number(result.rows[0].total_clicks)
+      totalClicks: Number(result.rows[0].total_clicks),
     });
   } catch {
     res.status(500).json({ error: 'Unable to retrieve click analytics.' });
@@ -193,39 +200,74 @@ app.get('/api/sponsors/:id/clicks', async (req: Request, res: Response) => {
 });
 
 // Submit a property inquiry
-app.post('/api/inquiries', actionLimiter, async (req: Request, res: Response) => {
-  const { propertyId, name, email, message } = req.body;
+app.post(
+  '/api/inquiries',
+  actionLimiter,
+  async (req: Request, res: Response) => {
+    const { propertyId, name, email, message } = req.body;
 
-  if (
-    !propertyId ||
-    typeof name !== 'string' ||
-    !name.trim() ||
-    typeof email !== 'string' ||
-    !email.trim() ||
-    !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
-    typeof message !== 'string' ||
-    !message.trim()
-  ) {
-    return res.status(400).json({
-      error: 'Please provide a property, valid name, email, and message.'
-    });
+    if (
+      !propertyId ||
+      typeof name !== 'string' ||
+      !name.trim() ||
+      typeof email !== 'string' ||
+      !email.trim() ||
+      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
+      typeof message !== 'string' ||
+      !message.trim()
+    ) {
+      return res.status(400).json({
+        error: 'Please provide a property, valid name, email, and message.',
+      });
+    }
+
+    try {
+      const result = await pool.query(
+        `INSERT INTO property_inquiries
+         (property_id, customer_name, customer_email, message)
+         VALUES ($1, $2, $3, $4)
+         RETURNING id, created_at`,
+        [propertyId, name.trim(), email.trim(), message.trim()]
+      );
+
+      res.status(201).json({
+        message: 'Inquiry submitted successfully.',
+        inquiry: result.rows[0],
+      });
+    } catch {
+      res.status(500).json({ error: 'Unable to submit inquiry.' });
+    }
+  }
+);
+
+// Local test endpoint for simulating a RESO API HTTP 500 response
+app.get('/api/test/reso-500', (_req: Request, res: Response) => {
+  res.status(500).json({ error: 'Simulated RESO API failure' });
+});
+
+// Trigger MLS sync
+app.post('/api/admin/trigger-sync', async (req: Request, res: Response) => {
+  const adminKey = process.env.ADMIN_API_KEY;
+
+  if (!adminKey) {
+    return res.status(503).json({ error: 'Admin API key not configured' });
+  }
+
+  if (req.header('x-admin-api-key') !== adminKey) {
+    return res.status(401).json({ error: 'Unauthorized' });
   }
 
   try {
-    const result = await pool.query(
-      `INSERT INTO property_inquiries
-       (property_id, customer_name, customer_email, message)
-       VALUES ($1, $2, $3, $4)
-       RETURNING id, created_at`,
-      [propertyId, name.trim(), email.trim(), message.trim()]
-    );
+    const job = await syncQueue.add('reso-sync', {
+      requestedAt: new Date().toISOString(),
+    });
 
-    res.status(201).json({
-      message: 'Inquiry submitted successfully.',
-      inquiry: result.rows[0]
+    res.status(202).json({
+      message: 'Sync job queued',
+      jobId: job.id,
     });
   } catch {
-    res.status(500).json({ error: 'Unable to submit inquiry.' });
+    res.status(500).json({ error: 'Unable to queue sync job' });
   }
 });
 
