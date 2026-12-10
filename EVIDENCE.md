@@ -22,6 +22,14 @@ Result: PASS
 
 ## 3. Frontend Accessibility
 
+**Keyboard Navigation: PASS**
+
+- Navigated the application using Tab.
+- Reached the search input, property type dropdown, sponsor link, Contact Agent buttons, and inquiry form.
+- Verified keyboard focus was visible.
+
+**Screen Reader Test: PASS**
+
 Tested using Windows Narrator.
 
 - Main heading: Featured Real Estate.
