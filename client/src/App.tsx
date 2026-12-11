@@ -92,9 +92,6 @@ function App() {
   const [submittingInquiry, setSubmittingInquiry] = useState(false);
 
   async function fetchProperties() {
-    setLoading(true);
-    setError('');
-
     try {
       const response = await fetch(`${API_URL}/properties`);
 
@@ -104,6 +101,7 @@ function App() {
 
       const data: Property[] = await response.json();
       setProperties(data);
+      setError('');
     } catch {
       setError(
         'We could not load properties. Please try again. The database may be temporarily offline.'
@@ -113,34 +111,78 @@ function App() {
     }
   }
 
-  async function fetchSponsor() {
-    try {
-      const response = await fetch(`${API_URL}/sponsors`);
-
-      if (!response.ok) {
-        setSponsor(null);
-        return;
-      }
-
-      const data: Sponsor = await response.json();
-      setSponsor(data);
-
-      const clicksResponse = await fetch(
-        `${API_URL}/sponsors/${data.id}/clicks`
-      );
-
-      if (clicksResponse.ok) {
-        const clicksData = await clicksResponse.json();
-        setSponsorClicks(clicksData.totalClicks);
-      }
-    } catch {
-      setSponsor(null);
-    }
+  function retryFetchProperties() {
+    setLoading(true);
+    setError('');
+    void fetchProperties();
   }
 
   useEffect(() => {
-    void fetchProperties();
-    void fetchSponsor();
+    let cancelled = false;
+
+    async function loadProperties() {
+      try {
+        const response = await fetch(`${API_URL}/properties`);
+
+        if (!response.ok) {
+          throw new Error(`Unable to load properties (${response.status}).`);
+        }
+
+        const data: Property[] = await response.json();
+
+        if (!cancelled) {
+          setProperties(data);
+          setError('');
+        }
+      } catch {
+        if (!cancelled) {
+          setError(
+            'We could not load properties. Please try again. The database may be temporarily offline.'
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      }
+    }
+
+    async function loadSponsor() {
+      try {
+        const response = await fetch(`${API_URL}/sponsors`);
+
+        if (!response.ok) return;
+
+        const data: Sponsor = await response.json();
+
+        if (cancelled) return;
+
+        setSponsor(data);
+
+        const clicksResponse = await fetch(
+          `${API_URL}/sponsors/${data.id}/clicks`
+        );
+
+        if (clicksResponse.ok) {
+          const clicksData = await clicksResponse.json();
+
+          if (!cancelled) {
+            setSponsorClicks(clicksData.totalClicks);
+          }
+        }
+      } catch {
+        if (!cancelled) {
+          setSponsor(null);
+        }
+      }
+    }
+
+    void loadProperties();
+    void loadSponsor();
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   function toggleFavorite(id: string) {
@@ -359,7 +401,9 @@ function App() {
                 <div className="property-content">
                   <h3>{item.name}</h3>
                   <p className="property-price">{item.price}</p>
-                  <p><strong>{item.audience}</strong></p>
+                  <p>
+                    <strong>{item.audience}</strong>
+                  </p>
                   <p>{item.description}</p>
                 </div>
               </article>
@@ -384,7 +428,7 @@ function App() {
               <button
                 className="primary-button"
                 type="button"
-                onClick={() => void fetchProperties()}
+                onClick={retryFetchProperties}
               >
                 Retry Connection
               </button>
@@ -466,7 +510,10 @@ function App() {
         </section>
 
         {selectedProperty && (
-          <section className="properties-section" aria-labelledby="inquiry-title">
+          <section
+            className="properties-section"
+            aria-labelledby="inquiry-title"
+          >
             <h2 id="inquiry-title">Property Inquiry</h2>
             <p>Send an inquiry about {selectedProperty.title}.</p>
 

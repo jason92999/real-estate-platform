@@ -79,7 +79,7 @@ h1 {
 }
 
 .intro > p:last-child {
-  color: #64748b;
+  color: #596b82;
 }
 
 .filters {
@@ -153,7 +153,7 @@ h1 {
 
 .sponsored-label {
   margin: 0 0 6px;
-  color: #64748b;
+  color: #596b82;
   font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
@@ -188,7 +188,7 @@ h1 {
 }
 
 .section-heading > p {
-  color: #64748b;
+  color: #596b82;
 }
 
 .property-grid {
@@ -248,7 +248,7 @@ h1 {
 
 .property-type {
   margin: 0;
-  color: #64748b;
+  color: #596b82;
   font-size: 12px;
   font-weight: 700;
   text-transform: uppercase;
@@ -280,7 +280,7 @@ h1 {
 }
 
 .property-address {
-  color: #64748b;
+  color: #596b82;
   line-height: 1.5;
 }
 
