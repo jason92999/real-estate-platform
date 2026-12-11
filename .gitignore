@@ -1,3 +1,4 @@
+
 node_modules/
 dist/
 build/
@@ -5,3 +6,7 @@ build/
 pgdata/
 npm-debug.log*
 .DS_Store
+
+# Playwright test output
+client/test-results/
+client/playwright-report/
